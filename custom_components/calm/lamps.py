@@ -39,6 +39,7 @@ from .core import (
     Command,
     CommandPacer,
     DimProfile,
+    Origin,
     device_to_perceptual,
 )
 
@@ -65,6 +66,8 @@ class Change(Enum):
     NOTHING = "nothing"
     TURNED_OFF = "turned_off"
     TAKEN_OVER = "taken_over"
+    #: The lamp is at a level Calm asked for earlier: it missed a command.
+    LAGGING = "lagging"
 
 
 class LampDriver:
@@ -86,6 +89,9 @@ class LampDriver:
         self._spawn = spawn
         self._on_call_result = on_call_result
         self._extinguished: dict[str, datetime] = {}
+        #: The last command each lamp was sent, to send again if it lags.
+        self._last_sent: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._resent: dict[str, datetime] = {}
         #: When the room was put out, and how slowly: checked once afterwards.
         self._put_out: tuple[datetime, float] | None = None
 
@@ -186,8 +192,25 @@ class LampDriver:
             stray.append(entity_id)
         return stray
 
+    def resend(self, now: datetime, entity_id: str) -> int:
+        """Send a lamp that missed a command its last command again, at most
+        once per STRAY_RETRY."""
+        last = self._last_sent.get(entity_id)
+        if last is None:
+            return 0
+        previous = self._resent.get(entity_id)
+        if previous is not None and now - previous < STRAY_RETRY:
+            return 0
+        self._resent[entity_id] = now
+        service, data = last
+        _LOGGER.info("%s: %s missed a command; sending it again", self.name, entity_id)
+        self._call(service, {**data, ATTR_ENTITY_ID: [entity_id], ATTR_TRANSITION: 2.0})
+        return 1
+
     @callback
     def _call(self, service: str, data: dict[str, Any]) -> None:
+        for entity_id in data.get(ATTR_ENTITY_ID) or []:
+            self._last_sent[entity_id] = (service, {k: v for k, v in data.items() if k != ATTR_ENTITY_ID})
         context = Context()
         self.attribution.issued(context.id)
         self._spawn(self._async_call(service, data, context), f"calm {self.name} light.{service}")
@@ -245,8 +268,11 @@ class LampDriver:
             return Change.NOTHING
         kelvin = new.attributes.get(ATTR_COLOR_TEMP_KELVIN)
         mired = 1_000_000.0 / kelvin if kelvin else None
-        if self.attribution.is_ours(now, entity_id, new.attributes.get(ATTR_BRIGHTNESS), mired, context_id):
+        origin = self.attribution.judge(now, entity_id, new.attributes.get(ATTR_BRIGHTNESS), mired, context_id)
+        if origin is Origin.OURS:
             return Change.NOTHING
+        if origin is Origin.LAGGING:
+            return Change.LAGGING
         return Change.TAKEN_OVER
 
     @staticmethod

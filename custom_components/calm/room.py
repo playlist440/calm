@@ -153,6 +153,8 @@ class CalmRoom:
         self._held: float | None = None
         self._started: datetime | None = None
         self.commands_sent: int = 0
+        #: What the last takeover was, for the history: lamp, level reported, level asked.
+        self.last_takeover: str | None = None
         self._failed_calls = 0
 
     @property
@@ -415,11 +417,17 @@ class CalmRoom:
             _LOGGER.info("%s: %s switched off by something other than Calm", self.name, entity_id)
             self.controller.notify_external_off()
             self.hub.notify(self.subentry_id)
+        elif change is Change.LAGGING:
+            self.commands_sent += self.lamps.resend(dt_util.now(), entity_id)
         elif change is Change.TAKEN_OVER:
             asked = (self.controller.last_command.brightness or {}).get(entity_id) \
                 if self.controller.last_command else None
             _LOGGER.info("%s: taken over: %s went to brightness %s (Calm asked %s)",
                          self.name, entity_id, new.attributes.get("brightness") if new else None, asked)
+            self.last_takeover = (
+                f"{dt_util.now():%Y-%m-%d %H:%M} {entity_id}: "
+                f"{new.attributes.get('brightness') if new else None} (Calm asked {asked})"
+            )
             self.controller.notify_manual_change()
             self.hub.notify(self.subentry_id)
 

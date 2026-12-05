@@ -498,3 +498,32 @@ async def test_a_lamp_reporting_xy_is_taken_over_at_its_own_colour(hass, kitchen
     room = entry.runtime_data.rooms[next(iter(entry.subentries))]
     assert room.controller.lit
     assert abs(1_000_000.0 / room.controller.mired - 2300) < 150
+
+
+async def test_a_lamp_that_missed_a_command_is_sent_it_again_not_taken_for_a_hand(hass, kitchen, freezer) -> None:
+    """Overloop, 5 December: one spot stayed at 94% when the landing went to
+    standby. Calm called it a hand, held off for two hours, and the two
+    spots stood at 94% and 10%."""
+    from pytest_homeassistant_custom_component.common import async_mock_service as mock
+    on_calls = mock(hass, "light", "turn_on")
+    mock(hass, "light", "turn_off")
+    await amsterdam(hass)
+    home(hass)
+    hass.states.async_set(kitchen["room_lux"], "2")
+    entry = await start(hass, kitchen)
+    room = entry.runtime_data.rooms[next(iter(entry.subentries))]
+    lamp = kitchen["lamps"][0]
+    old = room.controller.last_command.brightness[lamp]
+    freezer.tick(timedelta(minutes=3))
+    room.set_brightness(30)
+    await hass.async_block_till_done()
+    new = room.controller.last_command.brightness[lamp]
+    assert abs(new - old) > 20
+    sent_before = len(on_calls)
+    freezer.tick(timedelta(minutes=3))
+    hass.states.async_set(lamp, "on", {"brightness": old, "supported_color_modes": ["color_temp"]})
+    await hass.async_block_till_done()
+    assert not room.controller.manual, "een lamp die een opdracht miste, werd een hand"
+    resent = [c for c in on_calls[sent_before:] if c.data["entity_id"] == [lamp]]
+    assert resent, "de lamp kreeg zijn opdracht niet opnieuw"
+    assert resent[0].data["brightness"] == new

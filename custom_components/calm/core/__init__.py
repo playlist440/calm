@@ -11,7 +11,7 @@ faster than a person notices, or that a person walking into a dark room is
 never kept waiting, without a Home Assistant in sight.
 """
 
-from .attribution import ChangeAttributor, Expectation
+from .attribution import ChangeAttributor, Expectation, Origin
 from .controller import (
     Action,
     Command,
@@ -89,6 +89,7 @@ __all__ = [
     "LampGroup",
     "LampRole",
     "LevelMode",
+    "Origin",
     "Override",
     "OverrideSet",
     "PresenceHold",

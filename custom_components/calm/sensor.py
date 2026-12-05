@@ -73,6 +73,7 @@ class WhySensor(CalmEntity, SensorEntity):
                 "number", DOMAIN, f"{self.subentry_id}_threshold"),
             "light_sensor": room.light_sensor,
             "motion_sensor": room.motion_sensor,
+            "last_takeover": room.last_takeover,
         })
 
     @property

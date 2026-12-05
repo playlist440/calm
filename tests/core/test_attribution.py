@@ -129,6 +129,20 @@ def test_a_late_report_of_the_command_before_last_is_ours():
 def test_an_old_command_no_longer_explains_a_change():
     a = ChangeAttributor()
     a.expect(NOW, {"light.spot_w5": 26}, mired=417.0, transition_s=2.0)
-    a.expect(NOW + timedelta(minutes=20), {"light.spot_w5": 200}, mired=300.0, transition_s=2.0)
-    later = NOW + timedelta(minutes=22)
+    a.expect(NOW + timedelta(minutes=40), {"light.spot_w5": 200}, mired=300.0, transition_s=2.0)
+    later = NOW + timedelta(minutes=42)
     assert not a.is_ours(later, "light.spot_w5", 26, 417.0)
+
+
+def test_a_lamp_still_at_an_earlier_level_is_lagging_not_a_hand():
+    """Overloop, 5 December: W5 stayed at 94% when the landing went to
+    standby, and reported it three minutes later. That level was Calm's own,
+    from twelve minutes before: the lamp missed the standby command."""
+    from custom_components.calm.core import Origin
+    a = ChangeAttributor()
+    a.expect(NOW, {"light.spot_w5": 240, "light.spot_w6": 240}, mired=300.0, transition_s=2.0)
+    a.expect(NOW + timedelta(minutes=12), {"light.spot_w5": 26, "light.spot_w6": 26}, mired=417.0, transition_s=90.0)
+    later = NOW + timedelta(minutes=15)
+    assert a.judge(later, "light.spot_w5", 240, 300.0) is Origin.LAGGING
+    assert a.judge(later, "light.spot_w5", 26, 417.0) is Origin.OURS
+    assert a.judge(later, "light.spot_w5", 130, 300.0) is Origin.HAND

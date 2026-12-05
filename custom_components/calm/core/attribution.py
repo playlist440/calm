@@ -29,6 +29,14 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from enum import Enum
+
+
+class Origin(Enum):
+    OURS = "ours"
+    #: The lamp is at a level Calm asked for earlier: it missed a command.
+    LAGGING = "lagging"
+    HAND = "hand"
 
 
 @dataclass
@@ -56,13 +64,14 @@ class ChangeAttributor:
     #: a set keeps whichever ids it feels like, which quietly throws away
     #: the newest — exactly the ones still in flight.
     remembered_contexts: int = 64
-    #: How long an earlier command still explains a report. Lamps report late
-    #: and out of order: a report of the command before last is still ours.
-    recent_s: float = 300.0
+    #: How long an earlier command still explains a report. A lamp that
+    #: missed a command keeps reporting the level of an earlier one, for as
+    #: long as nothing new is sent; that is a lamp lagging behind, not a hand.
+    recent_s: float = 1800.0
 
     _contexts: deque[str] = field(default_factory=lambda: deque(maxlen=64))
     _expectation: Expectation | None = None
-    _recent: deque[Expectation] = field(default_factory=lambda: deque(maxlen=32))
+    _recent: deque[Expectation] = field(default_factory=lambda: deque(maxlen=128))
 
     def issued(self, context_id: str) -> None:
         """Note a context id we are about to send a command under."""
@@ -90,6 +99,47 @@ class ChangeAttributor:
 
     # -- the judgement -------------------------------------------------
 
+    def judge(
+        self,
+        when: datetime,
+        entity_id: str,
+        brightness: int | None,
+        mired: float | None,
+        context_id: str | None = None,
+    ) -> Origin:
+        """Whether a reported change was ours, a lamp lagging behind, or a hand."""
+        if context_id is not None and context_id in self._contexts:
+            return Origin.OURS
+        expectation = self._expectation
+        if expectation is None:
+            # Every reload starts here, while lamps may still be walking towards
+            # what the previous room asked. No evidence is not a hand.
+            return Origin.OURS
+        if when <= expectation.until:
+            # Mid-fade: values on the way to the one asked for match nothing.
+            return Origin.OURS
+        if brightness is None:
+            return Origin.HAND
+        if self._matches(expectation, entity_id, brightness, mired):
+            return Origin.OURS
+        # A value Calm itself asked for earlier: the lamp missed a later
+        # command and is still where Calm left it.
+        horizon = when - timedelta(seconds=self.recent_s)
+        for past in reversed(self._recent):
+            if past is expectation:
+                continue
+            if past.issued_at is not None and past.issued_at < horizon:
+                break
+            if self._matches(past, entity_id, brightness, mired):
+                return Origin.LAGGING
+        return Origin.HAND
+
+    def _matches(self, past: Expectation, entity_id: str, brightness: int, mired: float | None) -> bool:
+        wanted = past.brightness.get(entity_id)
+        if wanted is None or abs(brightness - wanted) > self.brightness_tolerance:
+            return False
+        return mired is None or past.mired is None or abs(mired - past.mired) <= self.mired_tolerance
+
     def is_ours(
         self,
         when: datetime,
@@ -98,46 +148,5 @@ class ChangeAttributor:
         mired: float | None,
         context_id: str | None = None,
     ) -> bool:
-        if context_id is not None and context_id in self._contexts:
-            return True
-
-        expectation = self._expectation
-        if expectation is None:
-            # Nothing has been asked for yet, so there is nothing this change
-            # can be measured against. That is not a neutral state: it is the
-            # state every reload starts in, and every settings change reloads
-            # the whole entry — while the lamps are still walking towards a
-            # command the previous object sent, over a transition that can
-            # run to a minute or more. Judging those reports against no
-            # expectation marked them as somebody's hand, and a room that
-            # thinks it has been taken over stands still for two hours.
-            #
-            # Absence of evidence is not evidence of a hand. The cost of
-            # being wrong this way is that a genuine manual change in the
-            # first moments after a reload is missed, and the room takes it
-            # over on its next command — which is what turning the room on
-            # means anyway.
-            return True
-
-        if when <= expectation.until:
-            # Mid-fade. The lamp is reporting a value on the way to the one
-            # we asked for, and none of those will match.
-            return True
-
-        if brightness is None:
-            return False
-        # Any of our commands of the last few minutes explains it: lamps report
-        # late and out of order, and the one that arrives may answer the
-        # command before last.
-        horizon = when - timedelta(seconds=self.recent_s)
-        for past in reversed(self._recent):
-            # The latest command always counts, however long ago it went out.
-            if past is not expectation and past.issued_at is not None and past.issued_at < horizon:
-                break
-            wanted = past.brightness.get(entity_id)
-            if wanted is None or abs(brightness - wanted) > self.brightness_tolerance:
-                continue
-            if mired is not None and past.mired is not None and abs(mired - past.mired) > self.mired_tolerance:
-                continue
-            return True
-        return False
+        """Whether a change was Calm's own doing, counting a lagging lamp as Calm's."""
+        return self.judge(when, entity_id, brightness, mired, context_id) is not Origin.HAND
